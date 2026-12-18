@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "17a429167afaaf00c695ef7ee3498a28",
+    "identityHash": "5ea102bf1b0979e6eaf33f54bf4fb57e",
     "entities": [
       {
         "tableName": "media_files",
@@ -165,7 +165,7 @@
       },
       {
         "tableName": "movies",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaFileId` INTEGER NOT NULL, `title` TEXT NOT NULL, `year` INTEGER, `description` TEXT, `posterPath` TEXT, `customThumbnailPath` TEXT, FOREIGN KEY(`mediaFileId`) REFERENCES `media_files`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaFileId` INTEGER NOT NULL, `title` TEXT NOT NULL, `year` INTEGER, `description` TEXT, `posterPath` TEXT, `customThumbnailPath` TEXT, `isUserEdited` INTEGER NOT NULL, FOREIGN KEY(`mediaFileId`) REFERENCES `media_files`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -208,6 +208,12 @@
             "columnName": "customThumbnailPath",
             "affinity": "TEXT",
             "notNull": false
+          },
+          {
+            "fieldPath": "isUserEdited",
+            "columnName": "isUserEdited",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -373,7 +379,7 @@
       },
       {
         "tableName": "episodes",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaFileId` INTEGER NOT NULL, `seasonId` INTEGER NOT NULL, `episodeNumber` INTEGER NOT NULL, `title` TEXT NOT NULL, `description` TEXT, `customThumbnailPath` TEXT, FOREIGN KEY(`mediaFileId`) REFERENCES `media_files`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`seasonId`) REFERENCES `seasons`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaFileId` INTEGER NOT NULL, `seasonId` INTEGER NOT NULL, `episodeNumber` INTEGER NOT NULL, `title` TEXT NOT NULL, `description` TEXT, `customThumbnailPath` TEXT, `isUserEdited` INTEGER NOT NULL, FOREIGN KEY(`mediaFileId`) REFERENCES `media_files`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`seasonId`) REFERENCES `seasons`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -416,6 +422,12 @@
             "columnName": "customThumbnailPath",
             "affinity": "TEXT",
             "notNull": false
+          },
+          {
+            "fieldPath": "isUserEdited",
+            "columnName": "isUserEdited",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -908,7 +920,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '17a429167afaaf00c695ef7ee3498a28')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5ea102bf1b0979e6eaf33f54bf4fb57e')"
     ]
   }
 }

@@ -8,16 +8,24 @@ import com.mxoffline.player.core.database.dao.PlaylistSummaryRow
 import com.mxoffline.player.core.database.dao.SeriesDao
 import com.mxoffline.player.core.database.dao.SeriesSummaryRow
 import com.mxoffline.player.core.database.dao.WatchedFolderDao
+import com.mxoffline.player.core.database.entity.EpisodeEntity
 import com.mxoffline.player.core.database.entity.FavoriteEntity
+import com.mxoffline.player.core.database.entity.MovieEntity
 import com.mxoffline.player.core.database.entity.PlaylistEntity
+import com.mxoffline.player.core.database.entity.PlaylistMediaCrossRef
+import com.mxoffline.player.core.database.entity.SeasonEntity
+import com.mxoffline.player.core.database.entity.TvSeriesEntity
 import com.mxoffline.player.core.database.entity.WatchedFolderEntity
+import com.mxoffline.player.core.media.MediaFilenameParser
 import com.mxoffline.player.core.model.EpisodeItem
 import com.mxoffline.player.core.model.MediaCardItem
+import com.mxoffline.player.core.model.MediaType
 import com.mxoffline.player.core.model.PlaylistSummary
 import com.mxoffline.player.core.model.SeriesSummary
 import com.mxoffline.player.core.model.WatchedFolderItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,6 +50,9 @@ class MediaLibraryRepository @Inject constructor(
 
     fun observeFavorites(): Flow<List<MediaCardItem>> =
         mediaDao.observeFavorites().map { rows -> rows.map { it.toDomain() } }
+
+    fun observeAllAvailableMedia(): Flow<List<MediaCardItem>> =
+        mediaDao.observeAllAvailableMedia().map { rows -> rows.map { it.toDomain() } }
 
     fun searchMedia(query: String): Flow<List<MediaCardItem>> =
         mediaDao.searchMedia(query).map { rows -> rows.map { it.toDomain() } }
@@ -105,6 +116,160 @@ class MediaLibraryRepository @Inject constructor(
 
     suspend fun deletePlaylist(playlistId: Long) {
         playlistDao.deletePlaylist(playlistId)
+    }
+
+    suspend fun addMediaToPlaylist(playlistId: Long, mediaFileId: Long) {
+        playlistDao.addMediaToPlaylist(
+            PlaylistMediaCrossRef(
+                playlistId = playlistId,
+                mediaFileId = mediaFileId,
+                sortOrder = 0,
+            ),
+        )
+    }
+
+    suspend fun removeMediaFromPlaylist(playlistId: Long, mediaFileId: Long) {
+        playlistDao.removeMediaFromPlaylist(playlistId, mediaFileId)
+    }
+
+    suspend fun updateMovieMetadata(
+        mediaFileId: Long,
+        title: String,
+        year: Int?,
+        description: String?,
+    ) {
+        val cleanTitle = title.trim().ifBlank { return }
+        val media = mediaDao.findById(mediaFileId) ?: return
+        mediaDao.updateMediaFile(media.copy(displayTitle = cleanTitle, mediaType = MediaType.MOVIE))
+        seriesDao.deleteEpisodeByMediaFileId(mediaFileId)
+        seriesDao.deleteEmptySeasons()
+        seriesDao.deleteEmptySeries()
+
+        val existingMovie = mediaDao.findMovieByMediaFileId(mediaFileId)
+        mediaDao.upsertMovie(
+            MovieEntity(
+                id = existingMovie?.id ?: 0L,
+                mediaFileId = mediaFileId,
+                title = cleanTitle,
+                year = year,
+                description = description?.trim()?.takeIf { it.isNotEmpty() },
+                posterPath = existingMovie?.posterPath,
+                customThumbnailPath = existingMovie?.customThumbnailPath,
+                isUserEdited = true,
+            ),
+        )
+    }
+
+    suspend fun updateEpisodeMetadata(
+        episodeId: Long,
+        seriesTitle: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        episodeTitle: String,
+        description: String?,
+    ) {
+        val existingEp = seriesDao.findEpisodeById(episodeId) ?: return
+        val cleanSeries = seriesTitle.trim().ifBlank { return }
+        val cleanEpTitle = episodeTitle.trim().ifBlank { "Episode $episodeNumber" }
+        val safeSeason = seasonNumber.coerceAtLeast(1)
+        val safeEpisode = episodeNumber.coerceAtLeast(1)
+        val normalized = MediaFilenameParser.normalizeTitle(cleanSeries)
+
+        val targetSeriesId = seriesDao.findSeriesByNormalizedTitle(normalized)?.id
+            ?: seriesDao.insertSeries(
+                TvSeriesEntity(
+                    title = cleanSeries,
+                    normalizedTitle = normalized,
+                    dateAdded = System.currentTimeMillis(),
+                ),
+            ).let { id ->
+                if (id != -1L) id else seriesDao.findSeriesByNormalizedTitle(normalized)!!.id
+            }
+
+        val targetSeasonId = seriesDao.findSeason(targetSeriesId, safeSeason)?.id
+            ?: seriesDao.insertSeason(
+                SeasonEntity(
+                    seriesId = targetSeriesId,
+                    seasonNumber = safeSeason,
+                    title = "Season $safeSeason",
+                ),
+            ).let { id ->
+                if (id != -1L) id else seriesDao.findSeason(targetSeriesId, safeSeason)!!.id
+            }
+
+        seriesDao.updateEpisode(
+            existingEp.copy(
+                seasonId = targetSeasonId,
+                episodeNumber = safeEpisode,
+                title = cleanEpTitle,
+                description = description?.trim()?.takeIf { it.isNotEmpty() },
+                isUserEdited = true,
+            ),
+        )
+        mediaDao.findById(existingEp.mediaFileId)?.let { mf ->
+            mediaDao.updateMediaFile(
+                mf.copy(
+                    displayTitle = "$cleanSeries S%02dE%02d".format(Locale.US, safeSeason, safeEpisode),
+                    mediaType = MediaType.EPISODE,
+                ),
+            )
+        }
+        seriesDao.deleteEmptySeasons()
+        seriesDao.deleteEmptySeries()
+    }
+
+    suspend fun reclassifyAsEpisode(
+        mediaFileId: Long,
+        seriesTitle: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        episodeTitle: String,
+    ) {
+        val cleanSeries = seriesTitle.trim().ifBlank { return }
+        val safeSeason = seasonNumber.coerceAtLeast(1)
+        val safeEpisode = episodeNumber.coerceAtLeast(1)
+        val cleanEpTitle = episodeTitle.trim().ifBlank { "Episode $safeEpisode" }
+        val normalized = MediaFilenameParser.normalizeTitle(cleanSeries)
+
+        mediaDao.deleteMovieByMediaFileId(mediaFileId)
+        val targetSeriesId = seriesDao.findSeriesByNormalizedTitle(normalized)?.id
+            ?: seriesDao.insertSeries(
+                TvSeriesEntity(
+                    title = cleanSeries,
+                    normalizedTitle = normalized,
+                    dateAdded = System.currentTimeMillis(),
+                ),
+            ).let { id ->
+                if (id != -1L) id else seriesDao.findSeriesByNormalizedTitle(normalized)!!.id
+            }
+        val targetSeasonId = seriesDao.findSeason(targetSeriesId, safeSeason)?.id
+            ?: seriesDao.insertSeason(
+                SeasonEntity(
+                    seriesId = targetSeriesId,
+                    seasonNumber = safeSeason,
+                    title = "Season $safeSeason",
+                ),
+            ).let { id ->
+                if (id != -1L) id else seriesDao.findSeason(targetSeriesId, safeSeason)!!.id
+            }
+
+        seriesDao.upsertEpisode(
+            EpisodeEntity(
+                mediaFileId = mediaFileId,
+                seasonId = targetSeasonId,
+                episodeNumber = safeEpisode,
+                title = cleanEpTitle,
+                isUserEdited = true,
+            ),
+        )
+        mediaDao.findById(mediaFileId)?.let { mf ->
+            mediaDao.updateMediaFile(
+                mf.copy(
+                    displayTitle = "$cleanSeries S%02dE%02d".format(Locale.US, safeSeason, safeEpisode),
+                    mediaType = MediaType.EPISODE,
+                ),
+            )
+        }
     }
 
     suspend fun addWatchedFolder(treeUri: String, displayName: String) {

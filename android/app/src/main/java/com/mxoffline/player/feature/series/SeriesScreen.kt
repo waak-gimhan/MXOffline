@@ -20,7 +20,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,12 +31,16 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +64,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SeriesUiState(
@@ -101,7 +109,7 @@ data class SeriesDetailUiState(
 @HiltViewModel
 class SeriesDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    repository: MediaLibraryRepository,
+    private val repository: MediaLibraryRepository,
 ) : ViewModel() {
 
     private val seriesId: Long = checkNotNull(savedStateHandle["seriesId"])
@@ -120,6 +128,26 @@ class SeriesDetailViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SeriesDetailUiState(),
     )
+
+    fun updateEpisodeMetadata(
+        episodeId: Long,
+        seriesTitle: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        episodeTitle: String,
+        description: String?,
+    ) {
+        viewModelScope.launch {
+            repository.updateEpisodeMetadata(
+                episodeId = episodeId,
+                seriesTitle = seriesTitle,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                episodeTitle = episodeTitle,
+                description = description,
+            )
+        }
+    }
 }
 
 @Composable
@@ -207,6 +235,8 @@ fun SeriesDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedSeason by rememberSaveable { mutableIntStateOf(-1) }
+    var editingEpisode by remember { mutableStateOf<EpisodeItem?>(null) }
+
     val activeSeason = if (selectedSeason in state.seasons) selectedSeason else state.seasons.firstOrNull()
     val visibleEpisodes = if (activeSeason == null) {
         emptyList()
@@ -301,6 +331,9 @@ fun SeriesDetailScreen(
                                         tint = MaterialTheme.colorScheme.primary,
                                     )
                                 }
+                                IconButton(onClick = { editingEpisode = episode }) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "Edit episode")
+                                }
                             }
                         }
                     }
@@ -308,4 +341,101 @@ fun SeriesDetailScreen(
             }
         }
     }
+
+    editingEpisode?.let { ep ->
+        EditEpisodeDialog(
+            currentSeriesTitle = state.seriesTitle,
+            episode = ep,
+            onDismiss = { editingEpisode = null },
+            onSave = { seriesTitle, seasonNum, epNum, epTitle, desc ->
+                viewModel.updateEpisodeMetadata(
+                    episodeId = ep.episodeId,
+                    seriesTitle = seriesTitle,
+                    seasonNumber = seasonNum,
+                    episodeNumber = epNum,
+                    episodeTitle = epTitle,
+                    description = desc,
+                )
+                editingEpisode = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun EditEpisodeDialog(
+    currentSeriesTitle: String,
+    episode: EpisodeItem,
+    onDismiss: () -> Unit,
+    onSave: (String, Int, Int, String, String?) -> Unit,
+) {
+    var seriesTitle by remember { mutableStateOf(currentSeriesTitle) }
+    var seasonText by remember { mutableStateOf(episode.seasonNumber.toString()) }
+    var episodeText by remember { mutableStateOf(episode.episodeNumber.toString()) }
+    var episodeTitle by remember { mutableStateOf(episode.title) }
+    var description by remember { mutableStateOf(episode.description.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Episode Metadata") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = seriesTitle,
+                    onValueChange = { seriesTitle = it },
+                    label = { Text("Series name") },
+                    singleLine = true,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = seasonText,
+                        onValueChange = { seasonText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Season") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = episodeText,
+                        onValueChange = { episodeText = it.filter { ch -> ch.isDigit() }.take(3) },
+                        label = { Text("Episode") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = episodeTitle,
+                    onValueChange = { episodeTitle = it },
+                    label = { Text("Episode title") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description (optional)") },
+                    maxLines = 3,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        seriesTitle,
+                        seasonText.toIntOrNull() ?: episode.seasonNumber,
+                        episodeText.toIntOrNull() ?: episode.episodeNumber,
+                        episodeTitle,
+                        description,
+                    )
+                },
+                enabled = seriesTitle.isNotBlank(),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

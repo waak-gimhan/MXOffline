@@ -15,8 +15,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -281,7 +281,7 @@ private fun PlaylistCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Icon(
-                imageVector = Icons.Outlined.PlaylistPlay,
+                imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )

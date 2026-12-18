@@ -53,5 +53,7 @@ enum class TopLevelDestination(
 
 object AppRoutes {
     const val SERIES_DETAIL = "series/{seriesId}"
+    const val PLAYER = "player/{mediaFileId}"
     fun seriesDetail(seriesId: Long): String = "series/$seriesId"
+    fun player(mediaFileId: Long): String = "player/$mediaFileId"
 }

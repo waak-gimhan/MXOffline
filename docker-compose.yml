@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mxplayer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mxplayer}
+      POSTGRES_DB: ${POSTGRES_DB:-mxplayer}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mxplayer} -d ${POSTGRES_DB:-mxplayer}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../infra/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mxplayer}:${POSTGRES_PASSWORD:-mxplayer}@postgres:5432/${POSTGRES_DB:-mxplayer}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-in-production-to-32-plus-characters}
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      SUBTITLE_STORAGE_DIR: /data/subtitles
+      SEED_DEMO_CATALOG: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - subtitle_data:/data/subtitles
+
+  web:
+    build:
+      context: ./web
+      dockerfile: ../infra/web.Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
+  subtitle_data:

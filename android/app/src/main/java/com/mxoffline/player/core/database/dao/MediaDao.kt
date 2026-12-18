@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.mxoffline.player.core.database.entity.FavoriteEntity
 import com.mxoffline.player.core.database.entity.MediaFileEntity
@@ -29,14 +30,45 @@ data class MediaCardRow(
 
 @Dao
 interface MediaDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertMediaFile(file: MediaFileEntity): Long
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertMediaFile(file: MediaFileEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertMovie(movie: MovieEntity): Long
+    @Transaction
+    suspend fun upsertMediaFile(file: MediaFileEntity): Long {
+        val existing = findByUri(file.contentUri)
+        return if (existing == null) {
+            insertMediaFile(file)
+        } else {
+            updateMediaFile(file.copy(id = existing.id, dateAdded = existing.dateAdded))
+            existing.id
+        }
+    }
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertMovie(movie: MovieEntity): Long
+
+    @Update
+    suspend fun updateMovie(movie: MovieEntity)
+
+    @Query("SELECT * FROM movies WHERE mediaFileId = :mediaFileId LIMIT 1")
+    suspend fun findMovieByMediaFileId(mediaFileId: Long): MovieEntity?
+
+    @Transaction
+    suspend fun upsertMovie(movie: MovieEntity): Long {
+        val existing = findMovieByMediaFileId(movie.mediaFileId)
+        return if (existing == null) {
+            insertMovie(movie)
+        } else {
+            updateMovie(movie.copy(id = existing.id))
+            existing.id
+        }
+    }
 
     @Update
     suspend fun updateMediaFile(file: MediaFileEntity)
+
+    @Query("DELETE FROM movies WHERE mediaFileId = :mediaFileId")
+    suspend fun deleteMovieByMediaFileId(mediaFileId: Long)
 
     @Query("SELECT * FROM media_files WHERE contentUri = :uri LIMIT 1")
     suspend fun findByUri(uri: String): MediaFileEntity?
@@ -188,6 +220,31 @@ interface MediaDao {
         """,
     )
     fun observeFavorites(): Flow<List<MediaCardRow>>
+
+    @Query(
+        """
+        SELECT mf.id AS mediaFileId,
+               mf.contentUri,
+               COALESCE(m.title, mf.displayTitle) AS title,
+               mf.containerFormat AS subtitle,
+               COALESCE(m.customThumbnailPath, mf.thumbnailPath) AS thumbnailPath,
+               mf.durationMs,
+               wh.lastPositionMs,
+               wh.progressPercent,
+               CASE WHEN f.mediaFileId IS NOT NULL THEN 1 ELSE 0 END AS isFavorite,
+               mf.mediaType,
+               mf.width,
+               mf.height,
+               mf.dateAdded
+        FROM media_files mf
+        LEFT JOIN movies m ON m.mediaFileId = mf.id
+        LEFT JOIN watch_history wh ON wh.mediaFileId = mf.id
+        LEFT JOIN favorites f ON f.mediaFileId = mf.id
+        WHERE mf.isAvailable = 1
+        ORDER BY mf.dateAdded DESC
+        """,
+    )
+    fun observeAllAvailableMedia(): Flow<List<MediaCardRow>>
 
     @Query(
         """

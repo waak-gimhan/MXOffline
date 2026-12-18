@@ -29,4 +29,5 @@ data class MovieEntity(
     val description: String? = null,
     val posterPath: String? = null,
     val customThumbnailPath: String? = null,
+    val isUserEdited: Boolean = false,
 )

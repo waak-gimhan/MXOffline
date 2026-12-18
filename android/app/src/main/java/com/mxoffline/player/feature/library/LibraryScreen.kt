@@ -15,19 +15,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.PlaylistAdd
-import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,7 +53,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.mxoffline.player.core.data.MediaLibraryRepository
+import com.mxoffline.player.core.media.LibraryScanManager
+import com.mxoffline.player.core.media.LibraryScanStatus
 import com.mxoffline.player.core.model.MediaCardItem
+import com.mxoffline.player.core.model.MediaType
 import com.mxoffline.player.core.model.PlaylistSummary
 import com.mxoffline.player.core.model.WatchedFolderItem
 import com.mxoffline.player.core.ui.components.EmptyStateCard
@@ -62,58 +70,92 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+enum class LibraryFilter(val label: String) {
+    ALL("All"),
+    MOVIES("Movies"),
+    EPISODES("Series"),
+    MP4("MP4"),
+    MKV("MKV"),
+    OTHER("Other"),
+}
 
 data class LibraryUiState(
     val watchedFolders: List<WatchedFolderItem> = emptyList(),
     val playlists: List<PlaylistSummary> = emptyList(),
     val searchQuery: String = "",
-    val searchResults: List<MediaCardItem> = emptyList(),
+    val activeFilter: LibraryFilter = LibraryFilter.ALL,
+    val mediaItems: List<MediaCardItem> = emptyList(),
     val unavailableCount: Int = 0,
     val totalMediaCount: Int = 0,
+    val scanStatus: LibraryScanStatus = LibraryScanStatus(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repository: MediaLibraryRepository,
+    private val scanManager: LibraryScanManager,
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    private val activeFilter = MutableStateFlow(LibraryFilter.ALL)
 
-    private val searchResultsFlow = searchQuery.flatMapLatest { q ->
+    private val mediaItemsFlow = searchQuery.flatMapLatest { q ->
         val trimmed = q.trim()
-        if (trimmed.isEmpty()) flowOf(emptyList()) else repository.searchMedia(trimmed)
+        if (trimmed.isEmpty()) repository.observeAllAvailableMedia() else repository.searchMedia(trimmed)
+    }
+
+    private val countsAndScanFlow = combine(
+        repository.observeUnavailableCount(),
+        repository.observeTotalMediaCount(),
+        scanManager.observeScanStatus(),
+    ) { unavailable, total, scan ->
+        Triple(unavailable, total, scan)
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
         repository.observeWatchedFolders(),
         repository.observePlaylists(),
         searchQuery,
-        searchResultsFlow,
-        repository.observeUnavailableCount(),
-        repository.observeTotalMediaCount(),
+        activeFilter,
+        mediaItemsFlow,
+        countsAndScanFlow,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val folders = values[0] as List<WatchedFolderItem>
         @Suppress("UNCHECKED_CAST")
         val playlists = values[1] as List<PlaylistSummary>
         val query = values[2] as String
+        val filter = values[3] as LibraryFilter
         @Suppress("UNCHECKED_CAST")
-        val results = values[3] as List<MediaCardItem>
-        val unavailable = values[4] as Int
-        val total = values[5] as Int
+        val items = values[4] as List<MediaCardItem>
+        @Suppress("UNCHECKED_CAST")
+        val countsAndScan = values[5] as Triple<Int, Int, LibraryScanStatus>
+
+        val filteredItems = items.filter { item ->
+            when (filter) {
+                LibraryFilter.ALL -> true
+                LibraryFilter.MOVIES -> item.mediaType == MediaType.MOVIE
+                LibraryFilter.EPISODES -> item.mediaType == MediaType.EPISODE
+                LibraryFilter.MP4 -> item.subtitle.equals("MP4", ignoreCase = true)
+                LibraryFilter.MKV -> item.subtitle.equals("MKV", ignoreCase = true)
+                LibraryFilter.OTHER -> item.mediaType == MediaType.OTHER
+            }
+        }
 
         LibraryUiState(
             watchedFolders = folders,
             playlists = playlists,
             searchQuery = query,
-            searchResults = results,
-            unavailableCount = unavailable,
-            totalMediaCount = total,
+            activeFilter = filter,
+            mediaItems = filteredItems,
+            unavailableCount = countsAndScan.first,
+            totalMediaCount = countsAndScan.second,
+            scanStatus = countsAndScan.third,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -125,9 +167,29 @@ class LibraryViewModel @Inject constructor(
         searchQuery.value = query
     }
 
+    fun onFilterChange(filter: LibraryFilter) {
+        activeFilter.value = filter
+    }
+
     fun registerFolder(treeUri: Uri, displayName: String) {
         viewModelScope.launch {
             repository.addWatchedFolder(treeUri.toString(), displayName)
+            scanManager.enqueueFolderScan(treeUri.toString())
+        }
+    }
+
+    fun rescanAllFolders() {
+        scanManager.enqueueFullScan()
+    }
+
+    fun rescanFolder(treeUri: String) {
+        scanManager.enqueueFolderScan(treeUri)
+    }
+
+    fun importSingleVideos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            scanManager.importSingleVideos(uris)
         }
     }
 
@@ -141,6 +203,12 @@ class LibraryViewModel @Inject constructor(
         if (name.isBlank()) return
         viewModelScope.launch {
             repository.createPlaylist(name, description)
+        }
+    }
+
+    fun addMediaToPlaylist(playlistId: Long, mediaFileId: Long) {
+        viewModelScope.launch {
+            repository.addMediaToPlaylist(playlistId, mediaFileId)
         }
     }
 
@@ -171,6 +239,7 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var mediaForPlaylistPicker by remember { mutableStateOf<MediaCardItem?>(null) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -188,6 +257,22 @@ fun LibraryScreen(
         }
     }
 
+    val singleVideoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            viewModel.importSingleVideos(uris)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -195,16 +280,29 @@ fun LibraryScreen(
     ) {
         item {
             Column {
-                Text(
-                    text = "Library",
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${state.totalMediaCount} videos indexed offline",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "Library",
+                            style = MaterialTheme.typography.headlineMedium,
+                        )
+                        Text(
+                            text = "${state.totalMediaCount} videos indexed offline",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = viewModel::rescanAllFolders,
+                        enabled = !state.scanStatus.isScanning && state.watchedFolders.isNotEmpty(),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Library")
+                    }
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 MxSearchBar(
                     query = state.searchQuery,
@@ -214,40 +312,60 @@ fun LibraryScreen(
             }
         }
 
-        if (state.searchQuery.isNotBlank()) {
+        if (state.scanStatus.isScanning) {
             item {
-                SectionHeader(title = "Matches (${state.searchResults.size})")
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        val progressText = if (state.scanStatus.totalCount > 0) {
+                            "Scanning ${state.scanStatus.processedCount}/${state.scanStatus.totalCount}: ${state.scanStatus.currentFileName.orEmpty()}"
+                        } else {
+                            "Scanning selected folders..."
+                        }
+                        Text(
+                            text = progressText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (state.scanStatus.totalCount > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (state.scanStatus.processedCount.toFloat() / state.scanStatus.totalCount.toFloat())
+                                        .coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
             }
-            items(state.searchResults, key = { "lib_search_${it.mediaFileId}" }) { item ->
-                MediaListRowCard(
-                    item = item,
-                    onClick = { onOpenMedia(item) },
-                    onToggleFavorite = { viewModel.toggleFavorite(item.mediaFileId) },
-                )
-            }
-            return@LazyColumn
         }
 
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = { folderPickerLauncher.launch(null) },
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Add Folder")
                 }
                 OutlinedButton(
-                    onClick = { showCreatePlaylistDialog = true },
+                    onClick = { singleVideoPickerLauncher.launch(arrayOf("video/*")) },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Outlined.PlaylistAdd, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("New Collection")
+                    Icon(Icons.Outlined.VideoFile, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Import Videos")
                 }
             }
         }
@@ -318,10 +436,16 @@ fun LibraryScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (folder.lastScannedAt == 0L) "Pending scan (Phase 2)" else "Indexed",
+                                text = if (folder.lastScannedAt == 0L) "Queued for scan" else "Scanned offline",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                        IconButton(
+                            onClick = { viewModel.rescanFolder(folder.treeUri) },
+                            enabled = !state.scanStatus.isScanning,
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Rescan folder")
                         }
                         IconButton(onClick = { viewModel.removeFolder(folder.treeUri) }) {
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove folder")
@@ -332,13 +456,17 @@ fun LibraryScreen(
         }
 
         item {
-            SectionHeader(title = "Collections & Playlists (${state.playlists.size})")
+            SectionHeader(
+                title = "Collections & Playlists (${state.playlists.size})",
+                actionLabel = "+ New",
+                onActionClick = { showCreatePlaylistDialog = true },
+            )
         }
 
         if (state.playlists.isEmpty()) {
             item {
                 EmptyStateCard(
-                    icon = Icons.Outlined.PlaylistPlay,
+                    icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
                     title = "No personal collections",
                     subtitle = "Create custom playlists to organize movies, workouts, or study videos.",
                     actionLabel = "Create Collection",
@@ -357,7 +485,7 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PlaylistPlay,
+                            imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                         )
@@ -380,6 +508,53 @@ fun LibraryScreen(
                 }
             }
         }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader(title = "All Videos (${state.mediaItems.size})")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(LibraryFilter.entries) { filter ->
+                        FilterChip(
+                            selected = state.activeFilter == filter,
+                            onClick = { viewModel.onFilterChange(filter) },
+                            label = { Text(filter.label) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.mediaItems.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Outlined.VideoFile,
+                    title = "No videos match filter",
+                    subtitle = "Add a folder or import individual videos to populate your library.",
+                )
+            }
+        } else {
+            items(state.mediaItems, key = { "lib_media_${it.mediaFileId}" }) { item ->
+                Column {
+                    MediaListRowCard(
+                        item = item,
+                        onClick = { onOpenMedia(item) },
+                        onToggleFavorite = { viewModel.toggleFavorite(item.mediaFileId) },
+                    )
+                    if (state.playlists.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { mediaForPlaylistPicker = item }) {
+                                Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add to Collection")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showCreatePlaylistDialog) {
@@ -388,6 +563,33 @@ fun LibraryScreen(
             onConfirm = { name, desc ->
                 viewModel.createPlaylist(name, desc)
                 showCreatePlaylistDialog = false
+            },
+        )
+    }
+
+    mediaForPlaylistPicker?.let { selectedMedia ->
+        AlertDialog(
+            onDismissRequest = { mediaForPlaylistPicker = null },
+            title = { Text("Add to Collection") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.playlists.forEach { playlist ->
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.addMediaToPlaylist(playlist.playlistId, selectedMedia.mediaFileId)
+                                mediaForPlaylistPicker = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(playlist.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { mediaForPlaylistPicker = null }) {
+                    Text("Close")
+                }
             },
         )
     }

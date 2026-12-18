@@ -73,4 +73,5 @@ data class EpisodeEntity(
     val title: String,
     val description: String? = null,
     val customThumbnailPath: String? = null,
+    val isUserEdited: Boolean = false,
 )

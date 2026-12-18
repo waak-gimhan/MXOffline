@@ -5,13 +5,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -24,20 +22,26 @@ import androidx.navigation.navArgument
 import com.mxoffline.player.feature.home.HomeScreen
 import com.mxoffline.player.feature.library.LibraryScreen
 import com.mxoffline.player.feature.movies.MoviesScreen
+import com.mxoffline.player.feature.player.PlayerScreen
 import com.mxoffline.player.feature.series.SeriesDetailScreen
 import com.mxoffline.player.feature.series.SeriesScreen
 import com.mxoffline.player.feature.settings.SettingsScreen
-import kotlinx.coroutines.launch
 
 @Composable
-fun MxOfflineAppShell() {
+fun MxOfflineAppShell(
+    isInPipMode: Boolean = false,
+    onPlayerVisibilityChanged: (Boolean) -> Unit = {},
+) {
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val topLevelRoutes = remember { TopLevelDestination.entries.map { it.route }.toSet() }
-    val showBottomBar = currentDestination?.route in topLevelRoutes
+    val isPlayerRoute = currentDestination?.route == AppRoutes.PLAYER
+    val showBottomBar = currentDestination?.route in topLevelRoutes && !isInPipMode
+
+    LaunchedEffect(isPlayerRoute) {
+        onPlayerVisibilityChanged(isPlayerRoute)
+    }
 
     fun navigateTopLevel(destination: TopLevelDestination) {
         navController.navigate(destination.route) {
@@ -49,14 +53,11 @@ fun MxOfflineAppShell() {
         }
     }
 
-    fun showPlayerPendingNotice(title: String) {
-        coroutineScope.launch {
-            snackbarHostState.showSnackbar("Selected \"$title\" — ExoPlayer opens in Phase 3")
-        }
+    fun openPlayer(mediaFileId: Long) {
+        navController.navigate(AppRoutes.player(mediaFileId))
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
@@ -84,7 +85,7 @@ fun MxOfflineAppShell() {
         NavHost(
             navController = navController,
             startDestination = TopLevelDestination.HOME.route,
-            modifier = Modifier.padding(innerPadding),
+            modifier = if (isPlayerRoute) Modifier else Modifier.padding(innerPadding),
         ) {
             composable(TopLevelDestination.HOME.route) {
                 HomeScreen(
@@ -94,13 +95,13 @@ fun MxOfflineAppShell() {
                     onOpenSeriesDetail = { seriesId ->
                         navController.navigate(AppRoutes.seriesDetail(seriesId))
                     },
-                    onOpenMedia = { item -> showPlayerPendingNotice(item.title) },
+                    onOpenMedia = { item -> openPlayer(item.mediaFileId) },
                 )
             }
             composable(TopLevelDestination.MOVIES.route) {
                 MoviesScreen(
                     onNavigateToLibrary = { navigateTopLevel(TopLevelDestination.LIBRARY) },
-                    onOpenMedia = { item -> showPlayerPendingNotice(item.title) },
+                    onOpenMedia = { item -> openPlayer(item.mediaFileId) },
                 )
             }
             composable(TopLevelDestination.SERIES.route) {
@@ -117,16 +118,25 @@ fun MxOfflineAppShell() {
             ) {
                 SeriesDetailScreen(
                     onBack = { navController.popBackStack() },
-                    onPlayEpisode = { episode -> showPlayerPendingNotice(episode.title) },
+                    onPlayEpisode = { episode -> openPlayer(episode.mediaFileId) },
                 )
             }
             composable(TopLevelDestination.LIBRARY.route) {
                 LibraryScreen(
-                    onOpenMedia = { item -> showPlayerPendingNotice(item.title) },
+                    onOpenMedia = { item -> openPlayer(item.mediaFileId) },
                 )
             }
             composable(TopLevelDestination.SETTINGS.route) {
                 SettingsScreen()
+            }
+            composable(
+                route = AppRoutes.PLAYER,
+                arguments = listOf(navArgument("mediaFileId") { type = NavType.LongType }),
+            ) {
+                PlayerScreen(
+                    isInPipMode = isInPipMode,
+                    onBack = { navController.popBackStack() },
+                )
             }
         }
     }
